@@ -931,6 +931,20 @@
                 </div>
               </div>
 
+              <div class="eval-preset-bar mt-8">
+                <label class="eval-preset-select-wrap">
+                  <span>参数预设 (内置 + 自定义 · 一键回填全部表单项)</span>
+                  <select id="eval-preset-select" data-testid="eval-preset-select">
+                    <option value="">选择预设...</option>
+                  </select>
+                </label>
+                <div class="btn-group eval-preset-actions">
+                  <button type="button" class="btn btn-xs btn-secondary" id="btn-eval-apply-preset">应用预设</button>
+                  <button type="button" class="btn btn-xs btn-secondary" id="btn-eval-save-preset">存为预设</button>
+                  <button type="button" class="btn btn-xs btn-danger" id="btn-eval-del-preset" disabled>删除预设</button>
+                </div>
+              </div>
+
               <div class="eval-model-row mt-8">
                 <div class="eval-mode-switch" style="grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
                   <span style="font-size: 12px; opacity: 0.8;">推理位置：</span>
@@ -1048,6 +1062,45 @@
               <pre id="eval-cmd-preview" data-testid="eval-cmd-preview" class="code-box eval-cmd-box mt-8">请选择模型以生成 lerobot-rollout 命令...</pre>
             </div>
 
+            <div class="eval-cams-section" id="eval-cams-section">
+              <div class="collect-cameras-grid eval-cams-grid" id="eval-cams-grid">
+                <div class="card collect-cam-card">
+                  <div class="panel-header">
+                    <div class="btn-group">
+                      <h4>前置相机 (Front · 实时)</h4>
+                      <span id="eval-cam-status-pill" class="status-tag tag-ok">实时预览</span>
+                    </div>
+                    <span class="cam-zoom-tools" data-cam-target="eval-cam-front" data-cam-title="模型验证 · 前置相机 (Front)">
+                      <button type="button" class="btn btn-xs btn-secondary btn-cam-zoom-out" title="缩小">-</button>
+                      <button type="button" class="btn btn-xs btn-secondary btn-cam-zoom-reset" title="重置 100%">100%</button>
+                      <button type="button" class="btn btn-xs btn-secondary btn-cam-zoom-in" title="放大">+</button>
+                      <button type="button" class="btn btn-xs btn-secondary btn-cam-expand" title="全屏大窗查看">放大</button>
+                    </span>
+                  </div>
+                  <div class="collect-cam-frame cam-zoom-viewport" data-cam-target="eval-cam-front" data-cam-title="模型验证 · 前置相机 (Front)">
+                    <img id="eval-cam-front" data-testid="eval-cam-front" alt="模型验证前置相机实时画面" />
+                  </div>
+                </div>
+                <div class="card collect-cam-card">
+                  <div class="panel-header">
+                    <h4>腕部相机 (Wrist · 实时)</h4>
+                    <span class="cam-zoom-tools" data-cam-target="eval-cam-wrist" data-cam-title="模型验证 · 腕部相机 (Wrist)">
+                      <button type="button" class="btn btn-xs btn-secondary btn-cam-zoom-out" title="缩小">-</button>
+                      <button type="button" class="btn btn-xs btn-secondary btn-cam-zoom-reset" title="重置 100%">100%</button>
+                      <button type="button" class="btn btn-xs btn-secondary btn-cam-zoom-in" title="放大">+</button>
+                      <button type="button" class="btn btn-xs btn-secondary btn-cam-expand" title="全屏大窗查看">放大</button>
+                    </span>
+                  </div>
+                  <div class="collect-cam-frame cam-zoom-viewport" data-cam-target="eval-cam-wrist" data-cam-title="模型验证 · 腕部相机 (Wrist)">
+                    <img id="eval-cam-wrist" data-testid="eval-cam-wrist" alt="模型验证腕部相机实时画面" />
+                  </div>
+                </div>
+              </div>
+              <div id="eval-cam-handoff-mask" class="eval-cam-handoff-mask" hidden>
+                真机验证运行中 · USB 相机已移交 lerobot-rollout 独占（验证结束后自动恢复实时预览；如需验证时同步查看画面，请勾选上方「Rerun 可视化」）
+              </div>
+            </div>
+
             <div class="collect-split-wrap" id="eval-split-wrap">
               <div class="card flex-card" id="eval-log-card" style="flex:1 1 54%;min-width:280px">
                 <div class="panel-header">
@@ -1057,7 +1110,10 @@
                     <span id="eval-metric-infer" class="status-tag tag-mono">infer: --</span>
                     <span id="eval-metric-gpu" class="status-tag tag-mono">GPU: --</span>
                   </div>
-                  <button type="button" class="btn btn-xs btn-secondary" id="btn-eval-clear-log">清屏</button>
+                  <div class="btn-group">
+                    <button type="button" class="btn btn-xs btn-secondary" id="btn-eval-copy-log">复制日志</button>
+                    <button type="button" class="btn btn-xs btn-secondary" id="btn-eval-clear-log">清屏</button>
+                  </div>
                 </div>
                 <pre id="eval-log-output" data-testid="eval-log-output" class="eval-log-box">就绪：点击「启动验证」将自动释放串口与相机给 lerobot-rollout，结束后自动恢复监控。</pre>
               </div>
@@ -1137,6 +1193,7 @@
       <div class="log-drawer-header">
         <span>实时运行日志与遥测流 (Console / Telemetry Stream)</span>
         <div class="btn-group">
+          <button type="button" class="btn btn-xs btn-secondary" id="btn-copy-log-view">复制日志</button>
           <button type="button" class="btn btn-xs btn-secondary" id="btn-clear-log-view">清屏</button>
           <button type="button" class="btn btn-xs btn-secondary" id="btn-close-log-dock">收起</button>
         </div>

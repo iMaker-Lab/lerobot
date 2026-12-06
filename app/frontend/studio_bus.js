@@ -33,18 +33,28 @@ export async function apiFetch(url, options = {}, onLog = null) {
       data = { detail: text };
     }
     if (!resp.ok) {
-      const detail =
-        (data && data.detail && (typeof data.detail === "string" ? data.detail : data.detail.detail)) ||
-        data.detail ||
-        `HTTP ${resp.status}`;
+      let rawDetail = data && data.detail;
+      if (Array.isArray(rawDetail)) {
+        rawDetail = rawDetail
+          .map((item) => {
+            if (typeof item === "string") return item;
+            const loc = Array.isArray(item?.loc) ? item.loc.join(".") : "";
+            const msg = item?.msg || JSON.stringify(item);
+            return loc ? `${loc}: ${msg}` : msg;
+          })
+          .join("; ");
+      } else if (rawDetail && typeof rawDetail === "object") {
+        rawDetail = rawDetail.detail || rawDetail.message || JSON.stringify(rawDetail);
+      }
+      const detail = String(rawDetail || `HTTP ${resp.status}`);
       if (onLog) onLog(`请求提示 (${resp.status}): ${detail}`);
-      return { ok: false, status: resp.status, data, detail };
+      return { ok: false, status: resp.status, data, detail, error: detail };
     }
     return { ok: true, status: resp.status, data };
   } catch (err) {
     const msg = err?.message || String(err);
     if (onLog) onLog(`网络异常: ${msg}`);
-    return { ok: false, status: 0, data: { detail: msg }, detail: msg };
+    return { ok: false, status: 0, data: { detail: msg }, detail: msg, error: msg };
   }
 }
 

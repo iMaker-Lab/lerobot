@@ -49,6 +49,7 @@ class ProcessRegistry:
         env_overrides: dict[str, str] | None = None,
         on_line: Callable[[str], None] | None = None,
         stdin_pipe: bool = False,
+        allow_gui_window: bool = False,
     ) -> ManagedProcess:
         """Spawn a subprocess in its own OS process group."""
         with self._lock:
@@ -59,6 +60,9 @@ class ProcessRegistry:
             env = os.environ.copy()
             env["PYTHONUNBUFFERED"] = "1"
             env["PYTHONIOENCODING"] = "utf-8"
+            scripts_dir = str(Path(sys.executable).parent)
+            if scripts_dir and scripts_dir not in env.get("PATH", ""):
+                env["PATH"] = f"{scripts_dir}{os.pathsep}{env.get('PATH', '')}"
             if env_overrides:
                 env.update(env_overrides)
 
@@ -76,9 +80,9 @@ class ProcessRegistry:
                 popen_kwargs["cwd"] = str(cwd)
 
             if sys.platform == "win32":
-                creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(
-                    subprocess, "CREATE_NO_WINDOW", 0
-                )
+                creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
+                if not allow_gui_window:
+                    creationflags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 popen_kwargs["creationflags"] = creationflags
             else:
                 popen_kwargs["start_new_session"] = True

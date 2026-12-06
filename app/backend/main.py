@@ -294,6 +294,17 @@ class EvalRunDeleteRequest(BaseModel):
     id: str = Field(min_length=1, max_length=64)
 
 
+class EvalPresetSaveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=80)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class EvalPresetDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=64)
+
+
 class TrainLogImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     run_name: str = Field(min_length=1, max_length=100)
@@ -911,6 +922,26 @@ def create_app(config: StudioConfig | None = None) -> FastAPI:
     async def eval_runs_delete(req: EvalRunDeleteRequest) -> dict[str, Any]:
         try:
             return _rt().workflows.delete_eval_run(req.id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @fastapi_app.get("/api/workflows/eval/presets")
+    async def eval_presets_list() -> dict[str, Any]:
+        return _rt().workflows.list_eval_presets()
+
+    @fastapi_app.post("/api/workflows/eval/presets")
+    async def eval_presets_save(req: EvalPresetSaveRequest) -> dict[str, Any]:
+        try:
+            return _rt().workflows.save_eval_preset(name=req.name, params=req.params)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+
+    @fastapi_app.post("/api/workflows/eval/presets/delete")
+    async def eval_presets_delete(req: EvalPresetDeleteRequest) -> dict[str, Any]:
+        try:
+            return _rt().workflows.delete_eval_preset(req.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
 

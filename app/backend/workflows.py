@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import re
 import shlex
 import shutil
@@ -3170,6 +3171,10 @@ class WorkflowManager:
     def _eval_runs_path(self) -> Path:
         return self.config.data_dir / "eval_runs.json"
 
+    @property
+    def _eval_presets_path(self) -> Path:
+        return self.config.data_dir / "eval_presets.json"
+
     def _read_dataset_default_task(self, dataset_root: str) -> str:
         if not dataset_root:
             return ""
@@ -3325,6 +3330,46 @@ class WorkflowManager:
             },
         }
 
+    def _infer_policy_rename_map(self, policy_path: str) -> dict[str, str]:
+        """Infer camera observation rename_map from checkpoint's train_config.json or config.json."""
+        p = Path(policy_path)
+        if not p.is_absolute():
+            p = self.config.workspace_root / p
+        if not p.is_dir():
+            return {}
+
+        # 1) Exact rename_map recorded during training (e.g. SmolVLA front->camera1, wrist->camera2)
+        train_cfg_path = p / "train_config.json"
+        if train_cfg_path.is_file():
+            try:
+                tc = json.loads(train_cfg_path.read_text(encoding="utf-8"))
+                rm = tc.get("rename_map")
+                if isinstance(rm, dict) and rm:
+                    cleaned = {str(k): str(v) for k, v in rm.items() if k and v}
+                    if cleaned:
+                        return cleaned
+            except Exception:
+                pass
+
+        # 2) Fallback: if policy expects camera1/camera2 while local robot uses front/wrist
+        cfg_path = p / "config.json"
+        if cfg_path.is_file():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                in_feats = cfg.get("input_features") or {}
+                if isinstance(in_feats, dict):
+                    cams = self.build_cameras_dict() or {}
+                    mapping: dict[str, str] = {}
+                    if "front" in cams and "observation.images.camera1" in in_feats and "observation.images.front" not in in_feats:
+                        mapping["observation.images.front"] = "observation.images.camera1"
+                    if "wrist" in cams and "observation.images.camera2" in in_feats and "observation.images.wrist" not in in_feats:
+                        mapping["observation.images.wrist"] = "observation.images.camera2"
+                    if mapping:
+                        return mapping
+            except Exception:
+                pass
+        return {}
+
     def build_rollout_cmd(
         self,
         *,
@@ -3436,6 +3481,15 @@ class WorkflowManager:
                 "--play_sounds=false",
             ]
         )
+        has_manual_rename = any(
+            tok == "--rename_map" or tok.startswith("--rename_map=") for tok in parsed_extra
+        )
+        auto_rename_map: dict[str, str] = {}
+        if not has_manual_rename and inference_type != "remote":
+            auto_rename_map = self._infer_policy_rename_map(clean_policy)
+            if auto_rename_map:
+                flags.append(f"--rename_map={json.dumps(auto_rename_map, separators=(',', ':'))}")
+
         flags.extend(parsed_extra)
 
         argv = argv_prefix + flags
@@ -3457,6 +3511,7 @@ class WorkflowManager:
             "argv": argv,
             "flags": flags,
             "display_cmd": display_cmd,
+            "auto_rename_map": auto_rename_map,
         }
 
     def _parse_rollout_metrics(self, line: str) -> None:
@@ -3498,28 +3553,55 @@ class WorkflowManager:
         self._eval_logs.append(f"[EVAL] 启动模型验证 ({'真机' if is_real else '仿真 Dry-Run'}): {params.get('policy_path')}")
 
         if is_real:
-            # Release Studio camera streams & serial port so lerobot-rollout has exclusive access.
-            self._camera_hub.release_all()
-            self.bridge.disconnect(return_to_rest=False, keep_torque=False)
-            await asyncio.sleep(0.15)
-            env = {
-                "PYTHONPATH": str(self.config.repos_dir / "lerobot" / "src"),
-                "PYTHONUNBUFFERED": "1",
-            }
+            try:
+                # Release Studio camera streams & serial port so lerobot-rollout has exclusive access.
+                self._camera_hub.release_all()
+                self.bridge.disconnect(return_to_rest=False, keep_torque=False)
+                await asyncio.sleep(0.15)
+                policy_dir = Path(str(params.get("policy_path") or "").strip())
+                if not policy_dir.is_absolute():
+                    policy_dir = self.config.workspace_root / policy_dir
+                env = {
+                    "PYTHONPATH": str(self.config.repos_dir / "lerobot" / "src"),
+                    "PYTHONUNBUFFERED": "1",
+                    "HF_ENDPOINT": os.environ.get("HF_ENDPOINT", "https://hf-mirror.com"),
+                    "HF_HUB_DISABLE_XET": "1",
+                    "NO_PROXY": "127.0.0.1,localhost,0.0.0.0,::1",
+                    "no_proxy": "127.0.0.1,localhost,0.0.0.0,::1",
+                }
+                if policy_dir.is_dir():
+                    env["HF_HUB_OFFLINE"] = "1"
+                    env["TRANSFORMERS_OFFLINE"] = "1"
 
-            def _on_eval_line(line: str) -> None:
-                self._eval_logs.append(line)
-                self._parse_rollout_metrics(line)
-                self.log(f"[EVAL] {line}")
+                def _on_eval_line(line: str) -> None:
+                    self._eval_logs.append(line)
+                    self._parse_rollout_metrics(line)
+                    self.log(f"[EVAL] {line}")
 
-            managed = self.process_registry.spawn(
-                "eval_rollout",
-                "lerobot-rollout",
-                built["argv"],
-                cwd=self.config.workspace_root,
-                env_overrides=env,
-                on_line=_on_eval_line,
-            )
+                managed = self.process_registry.spawn(
+                    "eval_rollout",
+                    "lerobot-rollout",
+                    built["argv"],
+                    cwd=self.config.workspace_root,
+                    env_overrides=env,
+                    on_line=_on_eval_line,
+                    stdin_pipe=True,
+                    allow_gui_window=bool(params.get("display_data")),
+                )
+                # Pre-feed newlines so LeRobot calibration mismatch prompts ("Press ENTER to use provided calibration file")
+                # automatically accept the local calibration file instead of crashing with EOFError in non-interactive mode.
+                try:
+                    if managed.proc.stdin is not None:
+                        managed.proc.stdin.write("\n\n")
+                        managed.proc.stdin.flush()
+                except Exception:
+                    pass
+            except Exception as exc:
+                self._eval_ctx["status"] = "error"
+                self._eval_ctx["ended_at"] = time.time()
+                self._eval_logs.append(f"[EVAL] 启动失败: {exc}")
+                self.log(f"[EVAL] 启动失败: {exc}")
+                raise ValueError(f"启动真机模型验证失败: {exc}") from exc
             self._active_proc_id = "eval_rollout"
             self.active_workflow = "eval_rollout"
             self.state = "running"
@@ -3725,6 +3807,145 @@ class WorkflowManager:
             json.dumps(new_runs, indent=2, ensure_ascii=False), encoding="utf-8"
         )
         return {"status": "deleted", "id": run_id, "count": len(new_runs)}
+
+    def _builtin_eval_presets(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "builtin_act_sync",
+                "name": "ACT 同步默认 (Sync · 自动识别相机)",
+                "builtin": True,
+                "params": {
+                    "strategy_type": "base",
+                    "inference_type": "sync",
+                    "duration": 30,
+                    "fps": 30,
+                    "device": "cuda",
+                    "interpolation_multiplier": 1,
+                    "return_to_initial_position": True,
+                    "display_data": False,
+                    "cameras_json": "",
+                    "extra_args": "",
+                },
+            },
+            {
+                "id": "builtin_smolvla_rtc",
+                "name": "SmolVLA 异步 RTC 流畅 (RTC · 自动识别相机)",
+                "builtin": True,
+                "params": {
+                    "strategy_type": "base",
+                    "inference_type": "rtc",
+                    "duration": 30,
+                    "fps": 30,
+                    "device": "cuda",
+                    "interpolation_multiplier": 1,
+                    "return_to_initial_position": True,
+                    "display_data": False,
+                    "cameras_json": "",
+                    "extra_args": "--inference.queue_threshold=28 --inference.rtc.execution_horizon=8 --inference.rtc.prefix_attention_schedule=EXP",
+                },
+            },
+            {
+                "id": "builtin_smolvla_rtc_cam02",
+                "name": "SmolVLA 异步 RTC + 相机(0,2)覆写",
+                "builtin": True,
+                "params": {
+                    "strategy_type": "base",
+                    "inference_type": "rtc",
+                    "duration": 30,
+                    "fps": 30,
+                    "device": "cuda",
+                    "interpolation_multiplier": 1,
+                    "return_to_initial_position": True,
+                    "display_data": False,
+                    "cameras_json": '{"front":{"type":"opencv","index_or_path":0,"width":640,"height":480,"fps":30},"wrist":{"type":"opencv","index_or_path":2,"width":640,"height":480,"fps":30}}',
+                    "extra_args": "--inference.queue_threshold=28 --inference.rtc.execution_horizon=8 --inference.rtc.prefix_attention_schedule=EXP",
+                },
+            },
+            {
+                "id": "builtin_remote_zenoh",
+                "name": "远程云端推理 (Zenoh · tcp/127.0.0.1:7447)",
+                "builtin": True,
+                "params": {
+                    "policy_path": "tcp/127.0.0.1:7447",
+                    "strategy_type": "base",
+                    "inference_type": "remote",
+                    "duration": 30,
+                    "fps": 30,
+                    "interpolation_multiplier": 1,
+                    "return_to_initial_position": True,
+                    "display_data": False,
+                    "cameras_json": "",
+                    "extra_args": "",
+                },
+            },
+        ]
+
+    def _read_custom_eval_presets(self) -> list[dict[str, Any]]:
+        if not self._eval_presets_path.is_file():
+            return []
+        try:
+            raw = json.loads(self._eval_presets_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                out: list[dict[str, Any]] = []
+                for item in raw:
+                    if isinstance(item, dict) and item.get("id") and item.get("name"):
+                        out.append(
+                            {
+                                "id": str(item["id"]),
+                                "name": str(item["name"]),
+                                "builtin": False,
+                                "created_at": str(item.get("created_at") or ""),
+                                "params": dict(item.get("params") or {}),
+                            }
+                        )
+                return out
+        except Exception:
+            pass
+        return []
+
+    def list_eval_presets(self) -> dict[str, Any]:
+        builtins = self._builtin_eval_presets()
+        customs = self._read_custom_eval_presets()
+        return {"presets": builtins + customs, "count": len(builtins) + len(customs)}
+
+    def save_eval_preset(self, *, name: str, params: dict[str, Any]) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("预设名称不能为空。")
+        customs = self._read_custom_eval_presets()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        existing = next((p for p in customs if p["name"] == clean_name), None)
+        if existing is not None:
+            existing["params"] = dict(params or {})
+            existing["created_at"] = now_iso
+            entry = existing
+        else:
+            entry = {
+                "id": f"preset_{int(time.time() * 1000)}",
+                "name": clean_name,
+                "builtin": False,
+                "created_at": now_iso,
+                "params": dict(params or {}),
+            }
+            customs.insert(0, entry)
+        self._eval_presets_path.parent.mkdir(parents=True, exist_ok=True)
+        self._eval_presets_path.write_text(
+            json.dumps(customs[:100], indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        return {"status": "saved", "preset": entry, "count": len(customs)}
+
+    def delete_eval_preset(self, preset_id: str) -> dict[str, Any]:
+        if preset_id.startswith("builtin_"):
+            raise ValueError("内置预设不可删除。")
+        customs = self._read_custom_eval_presets()
+        new_customs = [p for p in customs if str(p.get("id")) != preset_id]
+        if len(new_customs) == len(customs):
+            raise FileNotFoundError(f"预设 '{preset_id}' 不存在。")
+        self._eval_presets_path.parent.mkdir(parents=True, exist_ok=True)
+        self._eval_presets_path.write_text(
+            json.dumps(new_customs, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        return {"status": "deleted", "id": preset_id, "count": len(new_customs)}
 
     # ------------------------------------------------------------------
     # Tab 7: Training Loss / Fit Curve Metrics

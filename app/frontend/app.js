@@ -58,19 +58,66 @@ let popupMutex = null;
 
 const $ = (id) => document.getElementById(id);
 
+function _renderConsoleHistory() {
+  const el = $("log-console");
+  if (!el) return;
+  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  const hist = state.consoleHistory || [];
+  el.textContent = hist.join("\n");
+  if (nearBottom) {
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
 function appendLocalLog(msg) {
   const ts = new Date().toTimeString().slice(0, 8);
-  state.localLogs.push(`[${ts}] [UI] ${msg}`);
-  if (state.localLogs.length > 60) state.localLogs.shift();
-  renderLogs([]);
+  const line = `[${ts}] [UI] ${msg}`;
+  if (!Array.isArray(state.consoleHistory)) state.consoleHistory = [];
+  state.localLogs.push(line);
+  state.consoleHistory.push(line);
+  _renderConsoleHistory();
 }
 
 function renderLogs(backendLogs) {
-  const el = $("log-console");
-  if (!el) return;
-  const combined = [...(backendLogs || []), ...state.localLogs].slice(-120);
-  el.textContent = combined.join("\n");
-  el.scrollTop = el.scrollHeight;
+  if (!Array.isArray(state.consoleHistory)) state.consoleHistory = [];
+  if (!Array.isArray(state._lastBackendLogs)) state._lastBackendLogs = [];
+  if (Array.isArray(backendLogs) && backendLogs.length > 0) {
+    const prev = state._lastBackendLogs;
+    const curr = backendLogs;
+    let isSame = prev.length === curr.length;
+    if (isSame) {
+      for (let i = 0; i < curr.length; i++) {
+        if (prev[i] !== curr[i]) {
+          isSame = false;
+          break;
+        }
+      }
+    }
+    if (!isSame) {
+      let overlap = 0;
+      const maxK = Math.min(prev.length, curr.length);
+      for (let k = maxK; k >= 1; k--) {
+        let match = true;
+        const offset = prev.length - k;
+        for (let i = 0; i < k; i++) {
+          if (prev[offset + i] !== curr[i]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) {
+          overlap = k;
+          break;
+        }
+      }
+      const newLines = curr.slice(overlap);
+      if (newLines.length > 0) {
+        state.consoleHistory.push(...newLines);
+      }
+      state._lastBackendLogs = curr.slice();
+    }
+  }
+  _renderConsoleHistory();
 }
 
 async function apiFetch(url, options = {}) {
@@ -78,8 +125,35 @@ async function apiFetch(url, options = {}) {
 }
 
 let _lastBoundaryToastTs = 0;
+const DEFAULT_TOAST_DURATION_MS = 15000;
 
-function showAnomalyToast(message, { sticky = false, level = "danger", durationMs = 3600 } = {}) {
+function _scheduleToastAutoHide() {
+  if (state.toastTimer) {
+    clearTimeout(state.toastTimer);
+    state.toastTimer = null;
+  }
+  const strip = $("anomaly-toast-strip");
+  if (!strip || strip.hidden) return;
+  strip.classList.remove("toast-fading");
+  if (state.estopLatched || state.toastSticky || state.toastHovered) return;
+  const ms = state.toastDurationMs || DEFAULT_TOAST_DURATION_MS;
+  if (ms > 0) {
+    // Reset to opacity 1 first, then start smooth 15s linear fade-out
+    void strip.offsetWidth;
+    strip.style.transitionDuration = `${ms}ms`;
+    strip.classList.add("toast-fading");
+    state.toastTimer = setTimeout(() => {
+      state.toastTimer = null;
+      if (!state.estopLatched && !state.toastSticky && !state.toastHovered) {
+        strip.classList.remove("toast-fading");
+        strip.style.transitionDuration = "";
+        strip.hidden = true;
+      }
+    }, ms);
+  }
+}
+
+function showAnomalyToast(message, { sticky = false, level = "danger", durationMs = DEFAULT_TOAST_DURATION_MS } = {}) {
   const strip = $("anomaly-toast-strip");
   const textEl = $("anomaly-toast-text");
   const dotEl = $("anomaly-toast-dot");
@@ -90,20 +164,14 @@ function showAnomalyToast(message, { sticky = false, level = "danger", durationM
     dotEl.className = `status-dot dot-${level === "ok" ? "ok" : level === "warn" ? "warn" : level === "info" ? "info" : "danger"}`;
   }
   strip.hidden = false;
-  if (state.toastTimer) {
-    clearTimeout(state.toastTimer);
-    state.toastTimer = null;
-  }
-  if (!sticky && !state.estopLatched) {
-    state.toastTimer = setTimeout(() => {
-      if (!state.estopLatched) strip.hidden = true;
-    }, durationMs);
-  }
+  state.toastSticky = Boolean(sticky);
+  state.toastDurationMs = durationMs;
+  _scheduleToastAutoHide();
 }
 
 function showFeedbackToast(message, level = "info") {
   if (state.estopLatched) return;
-  showAnomalyToast(message, { sticky: false, level, durationMs: 2400 });
+  showAnomalyToast(message, { sticky: false, level, durationMs: DEFAULT_TOAST_DURATION_MS });
 }
 
 function showBoundaryToast(message) {
@@ -844,7 +912,7 @@ function updateSafetyUI(safety) {
     } else {
       eBadge.innerHTML = '<span class="status-dot dot-ok"></span>SAFETY: NORMAL';
       eBadge.className = "sb-item";
-      clearAnomalyToast();
+      if (prevEstop) clearAnomalyToast();
     }
   }
   if (btnReset) {
@@ -1367,8 +1435,14 @@ function isCollectPanelVisible() {
   return Boolean(panel && !panel.hidden);
 }
 
+function isEvalPanelVisible() {
+  const panel = $("panel-eval");
+  return Boolean(panel && !panel.hidden);
+}
+
 let _activeTeleopCamTheme = null;
 let _activeCollectCamTheme = null;
+let _activeEvalCamTheme = null;
 
 function refreshCameraImagesOnce(forceRestart = false) {
   const theme = state.theme || "light";
@@ -1405,6 +1479,31 @@ function refreshCameraImagesOnce(forceRestart = false) {
       _activeCollectCamTheme = theme;
       if (cFront) cFront.src = `/api/cameras/front/stream?theme=${theme}&t=${ts}`;
       if (cWrist) cWrist.src = `/api/cameras/wrist/stream?theme=${theme}&t=${ts}`;
+    }
+  }
+
+  // 3. Tab 8 Model Evaluation Dual Cameras (auto-yields during real lerobot-rollout, resumes when idle)
+  const eFront = $("eval-cam-front");
+  const eWrist = $("eval-cam-wrist");
+  const eMask = $("eval-cam-handoff-mask");
+  const ePill = $("eval-cam-status-pill");
+  if (eFront || eWrist) {
+    const evalHandoff = state.activeWorkflow === "eval_rollout" && state.mode === "real";
+    if (eMask) eMask.hidden = !evalHandoff;
+    if (ePill) {
+      ePill.textContent = evalHandoff ? "已移交验证进程" : "实时预览";
+      ePill.className = evalHandoff ? "status-tag tag-warn" : "status-tag tag-ok";
+    }
+    if (!isEvalPanelVisible() || evalHandoff) {
+      if (_activeEvalCamTheme !== null) {
+        _activeEvalCamTheme = null;
+        if (eFront) eFront.removeAttribute("src");
+        if (eWrist) eWrist.removeAttribute("src");
+      }
+    } else if (forceRestart || _activeEvalCamTheme !== theme) {
+      _activeEvalCamTheme = theme;
+      if (eFront) eFront.src = `/api/cameras/front/stream?theme=${theme}&t=${ts}`;
+      if (eWrist) eWrist.src = `/api/cameras/wrist/stream?theme=${theme}&t=${ts}`;
     }
   }
 }
@@ -2744,6 +2843,7 @@ function initTabs() {
         refreshEvalModels();
         refreshEvalStatus();
         refreshEvalRuns();
+        refreshEvalPresets();
       }
       if (target === "vla") loadVLAConfigs();
       updateAllStickViews();
@@ -2900,10 +3000,32 @@ function bindActions() {
     popupMutex?.recallPopupWindow();
   });
 
-  // Toast Dismiss
+  // Toast Dismiss & Hover-Pause (15s smooth fade-out, hover instantly restores & pauses until mouse leaves)
+  const toastStripEl = $("anomaly-toast-strip");
+  toastStripEl?.addEventListener("mouseenter", () => {
+    state.toastHovered = true;
+    if (state.toastTimer) {
+      clearTimeout(state.toastTimer);
+      state.toastTimer = null;
+    }
+    toastStripEl.style.transitionDuration = "";
+    toastStripEl.classList.remove("toast-fading");
+  });
+  toastStripEl?.addEventListener("mouseleave", () => {
+    state.toastHovered = false;
+    _scheduleToastAutoHide();
+  });
   $("btn-dismiss-toast")?.addEventListener("click", () => {
-    const strip = $("anomaly-toast-strip");
-    if (strip) strip.hidden = true;
+    if (state.toastTimer) {
+      clearTimeout(state.toastTimer);
+      state.toastTimer = null;
+    }
+    state.toastHovered = false;
+    if (toastStripEl) {
+      toastStripEl.style.transitionDuration = "";
+      toastStripEl.classList.remove("toast-fading");
+      toastStripEl.hidden = true;
+    }
   });
 
   // Hardware Guidance Toggle
@@ -4102,8 +4224,35 @@ function bindActions() {
     }
   });
 
+  $("btn-copy-log-view")?.addEventListener("click", async () => {
+    const text = ($("log-console")?.textContent || "").trim();
+    if (!text) {
+      showFeedbackToast("当前日志为空，无需复制", "info");
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      const lineCount = text.split("\n").length;
+      showFeedbackToast(`已复制日志（共 ${lineCount} 行）`, "ok");
+    } catch {
+      showFeedbackToast("复制失败，请手动选中日志内容复制", "warn");
+    }
+  });
+
   $("btn-clear-log-view")?.addEventListener("click", () => {
     state.localLogs = [];
+    state.consoleHistory = [];
     if ($("log-console")) $("log-console").textContent = "";
   });
 
@@ -4487,25 +4636,113 @@ function bindTrainMetricsChart() {
 /* ==========================================================================
    Tab 8: Model Evaluation & Rollout Workbench
    ========================================================================== */
+// Single source of truth for all Tab 8 form fields.
+// Adding any new form input here automatically covers payload reading,
+// command preview, experiment run save/reuse (with empty reset), and presets.
+const EVAL_FORM_FIELDS = [
+  { key: "policy_path", id: "eval-policy-path", type: "text", defaultValue: "" },
+  { key: "strategy_type", id: "eval-strategy", type: "select", defaultValue: "base" },
+  { key: "inference_type", id: "eval-inference", type: "select", defaultValue: "sync" },
+  { key: "task", id: "eval-task", type: "text", defaultValue: "" },
+  { key: "duration", id: "eval-duration", type: "number", defaultValue: 30 },
+  { key: "fps", id: "eval-fps", type: "number", defaultValue: 30 },
+  { key: "device", id: "eval-device", type: "select", defaultValue: "cuda" },
+  { key: "interpolation_multiplier", id: "eval-interp", type: "number", defaultValue: 1 },
+  { key: "return_to_initial_position", id: "eval-return-init", type: "checkbox", defaultValue: true },
+  { key: "display_data", id: "eval-display-data", type: "checkbox", defaultValue: false },
+  { key: "robot_type", id: "eval-robot-type", type: "text", defaultValue: "so101_follower" },
+  { key: "robot_port", id: "eval-robot-port", type: "text", defaultValue: "COM12", nullable: true },
+  { key: "robot_id", id: "eval-robot-id", type: "text", defaultValue: "arm101_follower_01", nullable: true },
+  { key: "calibration_dir", id: "eval-cal-dir", type: "text", defaultValue: "data/calibration/robots/so_follower", nullable: true },
+  { key: "cameras_json", id: "eval-cameras-json", type: "text", defaultValue: "", nullable: true },
+  { key: "extra_args", id: "eval-extra-args", type: "text", defaultValue: "" },
+];
+
 function getEvalFormPayload() {
-  return {
-    policy_path: ($("eval-policy-path")?.value || "").trim(),
-    strategy_type: $("eval-strategy")?.value || "base",
-    inference_type: $("eval-inference")?.value || "sync",
-    task: ($("eval-task")?.value || "").trim(),
-    duration: Number($("eval-duration")?.value ?? 30),
-    fps: Number($("eval-fps")?.value ?? 30),
-    device: $("eval-device")?.value || "cuda",
-    interpolation_multiplier: Number($("eval-interp")?.value ?? 1),
-    return_to_initial_position: Boolean($("eval-return-init")?.checked),
-    display_data: Boolean($("eval-display-data")?.checked),
-    robot_type: ($("eval-robot-type")?.value || "so101_follower").trim(),
-    robot_port: ($("eval-robot-port")?.value || "").trim() || null,
-    robot_id: ($("eval-robot-id")?.value || "").trim() || null,
-    calibration_dir: ($("eval-cal-dir")?.value || "").trim() || null,
-    cameras_json: ($("eval-cameras-json")?.value || "").trim() || null,
-    extra_args: ($("eval-extra-args")?.value || "").trim(),
-  };
+  const out = {};
+  for (const field of EVAL_FORM_FIELDS) {
+    const el = $(field.id);
+    if (field.type === "checkbox") {
+      out[field.key] = el ? Boolean(el.checked) : Boolean(field.defaultValue);
+    } else if (field.type === "number") {
+      const raw = el ? el.value : "";
+      const num = raw === "" || raw === null || raw === undefined ? field.defaultValue : Number(raw);
+      out[field.key] = Number.isFinite(num) ? num : field.defaultValue;
+    } else {
+      const val = (el?.value ?? "").trim();
+      if (field.nullable) {
+        out[field.key] = val || null;
+      } else {
+        out[field.key] = val || (field.type === "select" ? field.defaultValue : "");
+      }
+    }
+  }
+  return out;
+}
+
+function applyEvalFormPayload(rawParams, { preservePolicyIfMissing = false } = {}) {
+  const p = rawParams && typeof rawParams === "object" ? rawParams : {};
+  for (const field of EVAL_FORM_FIELDS) {
+    const el = $(field.id);
+    if (!el) continue;
+    const hasKey = Object.prototype.hasOwnProperty.call(p, field.key);
+    const val = hasKey ? p[field.key] : undefined;
+    if (field.key === "policy_path" && preservePolicyIfMissing && !val) {
+      continue;
+    }
+    if (field.type === "checkbox") {
+      el.checked = val !== undefined && val !== null ? Boolean(val) : Boolean(field.defaultValue);
+    } else if (field.type === "number") {
+      const v = val !== undefined && val !== null && val !== "" ? val : field.defaultValue;
+      el.value = String(v);
+    } else if (field.type === "select") {
+      el.value = val !== undefined && val !== null && String(val) !== "" ? String(val) : String(field.defaultValue);
+    } else {
+      // Strictly overwrite every text field, clearing to "" when absent/null
+      el.value = val !== undefined && val !== null ? String(val) : String(field.defaultValue ?? "");
+    }
+  }
+  // Sync local model dropdown & metadata badge with policy_path
+  const policyVal = ($("eval-policy-path")?.value || "").trim();
+  const sel = $("eval-model-select");
+  const matched = (state.evalModels || []).find((m) => m.path === policyVal);
+  if (sel) {
+    sel.value = matched ? matched.path : "";
+  }
+  renderEvalModelMeta(matched || null);
+  syncEvalInferenceModeUI();
+  refreshEvalCmdPreview();
+}
+
+async function refreshEvalPresets(selectedId = null) {
+  const sel = $("eval-preset-select");
+  const delBtn = $("btn-eval-del-preset");
+  const res = await apiFetch("/api/workflows/eval/presets");
+  if (!res.ok || !res.data) return;
+  const presets = Array.isArray(res.data.presets) ? res.data.presets : [];
+  state.evalPresets = presets;
+  if (!sel) return;
+  const prevVal = selectedId !== null ? selectedId : sel.value;
+  const builtins = presets.filter((p) => p.builtin);
+  const customs = presets.filter((p) => !p.builtin);
+  const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  let html = '<option value="">选择预设...</option>';
+  if (builtins.length > 0) {
+    html += `<optgroup label="内置推荐预设">${builtins
+      .map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`)
+      .join("")}</optgroup>`;
+  }
+  if (customs.length > 0) {
+    html += `<optgroup label="我的自定义预设">${customs
+      .map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`)
+      .join("")}</optgroup>`;
+  }
+  sel.innerHTML = html;
+  if (prevVal && presets.some((p) => p.id === prevVal)) {
+    sel.value = prevVal;
+  }
+  const active = presets.find((p) => p.id === sel.value);
+  if (delBtn) delBtn.disabled = !active || Boolean(active.builtin);
 }
 
 function renderEvalModelMeta(model) {
@@ -4634,6 +4871,20 @@ async function refreshEvalStatus() {
   if (!res.ok || !res.data) return;
   const d = res.data;
   const running = Boolean(d.running);
+  const prevRunning = Boolean(state._evalRunningLast);
+  state._evalRunningLast = running;
+  if (running) {
+    state.activeWorkflow = "eval_rollout";
+  } else if (prevRunning && state.activeWorkflow === "eval_rollout") {
+    state.activeWorkflow = "idle";
+  }
+  if (prevRunning !== running) {
+    if (running) {
+      refreshCameraImagesOnce(false);
+    } else {
+      setTimeout(() => refreshCameraImagesOnce(true), 350);
+    }
+  }
   state._evalLastElapsed = Number(d.elapsed_s || 0);
 
   const pill = $("eval-status-pill");
@@ -4728,30 +4979,12 @@ async function refreshEvalRuns() {
     b.addEventListener("click", () => {
       const rec = (state.evalRuns || []).find((x) => x.id === b.dataset.id);
       if (!rec) return;
-      const p = rec.params || {};
-      if ($("eval-policy-path")) $("eval-policy-path").value = rec.policy_path || p.policy_path || "";
-      if ($("eval-model-select") && (state.evalModels || []).some((m) => m.path === rec.policy_path)) {
-        $("eval-model-select").value = rec.policy_path;
-        renderEvalModelMeta((state.evalModels || []).find((m) => m.path === rec.policy_path));
-      }
-      if (p.task !== undefined && $("eval-task")) $("eval-task").value = p.task;
-      if (p.strategy_type && $("eval-strategy")) $("eval-strategy").value = p.strategy_type;
-      if (p.inference_type && $("eval-inference")) $("eval-inference").value = p.inference_type;
-      if (p.duration !== undefined && $("eval-duration")) $("eval-duration").value = String(p.duration);
-      if (p.fps !== undefined && $("eval-fps")) $("eval-fps").value = String(p.fps);
-      if (p.device && $("eval-device")) $("eval-device").value = p.device;
-      if (p.interpolation_multiplier !== undefined && $("eval-interp")) {
-        $("eval-interp").value = String(p.interpolation_multiplier);
-      }
-      if (p.return_to_initial_position !== undefined && $("eval-return-init")) {
-        $("eval-return-init").checked = Boolean(p.return_to_initial_position);
-      }
-      if (p.display_data !== undefined && $("eval-display-data")) {
-        $("eval-display-data").checked = Boolean(p.display_data);
-      }
-      if (p.extra_args !== undefined && $("eval-extra-args")) $("eval-extra-args").value = p.extra_args;
-      refreshEvalCmdPreview();
-      showFeedbackToast("已将历史实验参数回填到表单", "ok");
+      const merged = {
+        ...(rec.params || {}),
+        policy_path: rec.policy_path || rec.params?.policy_path || "",
+      };
+      applyEvalFormPayload(merged, { preservePolicyIfMissing: false });
+      showFeedbackToast("已完整回填该实验记录的全部表单参数（空项已重置）", "ok");
     });
   });
 
@@ -4843,6 +5076,60 @@ function bindEvalWorkbench() {
     scheduleEvalCmdPreview();
   });
 
+  const applySelectedPreset = () => {
+    const id = $("eval-preset-select")?.value || "";
+    const preset = (state.evalPresets || []).find((p) => p.id === id);
+    if (!preset) {
+      showFeedbackToast("请先选择一个预设", "info");
+      return;
+    }
+    applyEvalFormPayload(preset.params || {}, { preservePolicyIfMissing: Boolean(preset.builtin) });
+    showFeedbackToast(`已应用预设「${preset.name}」（空项已重置）`, "ok");
+  };
+
+  $("eval-preset-select")?.addEventListener("change", (ev) => {
+    const id = ev.target.value || "";
+    const preset = (state.evalPresets || []).find((p) => p.id === id);
+    const delBtn = $("btn-eval-del-preset");
+    if (delBtn) delBtn.disabled = !preset || Boolean(preset.builtin);
+    if (preset) applySelectedPreset();
+  });
+
+  $("btn-eval-apply-preset")?.addEventListener("click", applySelectedPreset);
+
+  $("btn-eval-save-preset")?.addEventListener("click", async () => {
+    const name = window.prompt("请输入新预设名称（同名将覆盖已有自定义预设）：", "");
+    if (!name || !name.trim()) return;
+    const payload = getEvalFormPayload();
+    const res = await apiFetch("/api/workflows/eval/presets", {
+      method: "POST",
+      body: JSON.stringify({ name: name.trim(), params: payload }),
+    });
+    if (res.ok && res.data?.preset) {
+      await refreshEvalPresets(res.data.preset.id);
+      showFeedbackToast(`已保存预设「${res.data.preset.name}」`, "ok");
+    } else {
+      showAnomalyToast(res.error || "保存预设失败");
+    }
+  });
+
+  $("btn-eval-del-preset")?.addEventListener("click", async () => {
+    const id = $("eval-preset-select")?.value || "";
+    const preset = (state.evalPresets || []).find((p) => p.id === id);
+    if (!preset || preset.builtin) return;
+    if (!window.confirm(`确定删除自定义预设「${preset.name}」吗？`)) return;
+    const res = await apiFetch("/api/workflows/eval/presets/delete", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    });
+    if (res.ok) {
+      await refreshEvalPresets("");
+      showFeedbackToast(`已删除预设「${preset.name}」`, "info");
+    } else {
+      showAnomalyToast(res.error || "删除预设失败");
+    }
+  });
+
   $("eval-model-select")?.addEventListener("change", (ev) => {
     const val = ev.target.value;
     if (val && $("eval-policy-path")) {
@@ -4856,24 +5143,8 @@ function bindEvalWorkbench() {
     scheduleEvalCmdPreview();
   });
 
-  [
-    "eval-policy-path",
-    "eval-task",
-    "eval-strategy",
-    "eval-inference",
-    "eval-duration",
-    "eval-fps",
-    "eval-device",
-    "eval-interp",
-    "eval-return-init",
-    "eval-display-data",
-    "eval-extra-args",
-    "eval-robot-port",
-    "eval-robot-id",
-    "eval-cal-dir",
-    "eval-robot-type",
-    "eval-cameras-json",
-  ].forEach((id) => {
+  EVAL_FORM_FIELDS.forEach((field) => {
+    const id = field.id;
     const el = $(id);
     if (!el) return;
     const evName = el.tagName === "SELECT" || el.type === "checkbox" ? "change" : "input";
@@ -4927,6 +5198,7 @@ function bindEvalWorkbench() {
       $("torque-capsule")?.classList.remove("torque-hold-highlight");
       state.activeWorkflow = "eval_rollout";
       state._wasEvalRunning = true;
+      refreshCameraImagesOnce(false);
       ensureEvalPolling(true);
       await refreshEvalStatus();
       showFeedbackToast(
@@ -4944,6 +5216,7 @@ function bindEvalWorkbench() {
     const res = await apiFetch("/api/workflows/eval/stop", { method: "POST" });
     if (res.ok) {
       state.activeWorkflow = "idle";
+      setTimeout(() => refreshCameraImagesOnce(true), 350);
       if (res.data?.hold_position) {
         updateSafetyUI({
           torque_enabled: Boolean(res.data.torque_enabled ?? true),
@@ -4960,6 +5233,32 @@ function bindEvalWorkbench() {
       await refreshEvalStatus();
     } else {
       showAnomalyToast(res.error || "停止验证失败");
+    }
+  });
+
+  $("btn-eval-copy-log")?.addEventListener("click", async () => {
+    const text = ($("eval-log-output")?.textContent || "").trim();
+    if (!text) {
+      showFeedbackToast("当前验证日志为空，无需复制", "info");
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      const lines = text.split("\n").length;
+      showFeedbackToast(`已复制验证日志（共 ${lines} 行）`, "ok");
+    } catch {
+      showFeedbackToast("复制失败，请手动选中日志内容复制", "warn");
     }
   });
 
@@ -5069,6 +5368,7 @@ async function bootstrap() {
     refreshTrainingRuns(),
     refreshEvalModels(),
     refreshEvalRuns(),
+    refreshEvalPresets(),
   ]);
 
   if (probeRes.ok) renderHardwareProbe(probeRes.data);

@@ -1569,6 +1569,48 @@ th {
   justify-content: space-between;
   gap: 12px;
   color: var(--text-primary);
+  opacity: 1;
+  transition: opacity 0.18s ease-out;
+}
+
+.anomaly-toast.toast-fading {
+  opacity: 0.06;
+  transition: opacity 15s linear;
+}
+
+.eval-cams-section {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.eval-cams-grid {
+  height: 220px;
+}
+
+.eval-cam-handoff-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 18px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(3px);
+  border-radius: var(--radius-panel);
+  border: 1px dashed var(--border-control);
+}
+
+.eval-cam-handoff-mask[hidden] {
+  display: none;
+}
+
+html[data-theme="dark"] .eval-cam-handoff-mask {
+  background: rgba(15, 23, 42, 0.82);
 }
 
 .anomaly-toast-body {
@@ -2533,10 +2575,33 @@ html[data-theme="dark"] .collect-stage-banner.stage-completed { color: #86EFAC; 
   word-break: break-all;
 }
 
+.eval-preset-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.eval-preset-select-wrap {
+  flex: 1 1 320px;
+  min-width: 240px;
+}
+
+.eval-preset-actions {
+  padding-bottom: 2px;
+}
+
+#eval-split-wrap {
+  flex: 0 0 auto;
+  min-height: 360px;
+}
+
 .eval-log-box {
-  flex: 1;
-  min-height: 150px;
-  max-height: 360px;
+  flex: 0 0 auto;
+  height: 340px;
+  min-height: 180px;
+  max-height: 85vh;
+  resize: vertical;
   margin: 8px 0 0 0;
   padding: 10px;
   border-radius: var(--radius-sm);
@@ -2549,6 +2614,7 @@ html[data-theme="dark"] .collect-stage-banner.stage-completed { color: #86EFAC; 
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
+  user-select: text;
 }
 
 .eval-note-bar {
